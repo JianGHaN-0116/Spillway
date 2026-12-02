@@ -15,10 +15,6 @@ Spillway is a trust- and cost-aware database admission-control prototype for the
 | `analysis/` | Aggregation, statistical analysis, validation, and plotting |
 | `traffic/` | Query workload and client implementation |
 | `setup/` | Database schemas, data generation, and loading scripts |
-| `paper/` | Current LaTeX manuscript |
-| `paper_revisions/` | Revision material |
-| `paper_archive_20261119/` | Manuscript archive dated 2026-11-19 |
-| `runtime/` | Local virtual environment and toolchain; not versioned |
 
 The original working tree uses these directory links so existing scripts keep working:
 
@@ -28,6 +24,8 @@ The original working tree uses these directory links so existing scripts keep wo
 - `logs` → `../数据集/logs`
 
 Git ignores these links and all dataset contents. On Linux/macOS, create equivalent symbolic links to your data location. Alternatively, set `DASFAA_ROOT` to the directory containing your data/results layout; note that some standalone analysis scripts use paths relative to this repository.
+
+data is available in [release](https://github.com/JianGHaN-0116/Spillway/releases/download/raw-data-v1/raw-data.zip)
 
 ## Setup
 
