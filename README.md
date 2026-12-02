@@ -2,6 +2,10 @@
 
 Spillway is a trust- and cost-aware database admission-control prototype for the DASFAA 2027 paper. The repository contains the research code and manuscript; datasets and experiment results are kept separately.
 
+## [论文（PDF）](DASFAA.pdf)
+
+[直接下载 PDF 文件](https://raw.githubusercontent.com/JianGHaN-0116/Spillway/main/DASFAA.pdf)
+
 ## Directory layout
 
 | Path | Contents |
