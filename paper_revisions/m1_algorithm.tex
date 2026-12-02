@@ -1,0 +1,69 @@
+% m1: 完整算法伪代码
+% 插入到Section 4之后
+
+\begin{algorithm}[t]
+\caption{GuardSQL Admission Control}
+\label{alg:guardsql}
+\small
+\begin{algorithmic}[1]
+\Procedure{OnQueryArrival}{$q$, $u$}
+    \State $template \gets \text{Normalize}(q.\text{sql})$
+    \State $F_s \gets \text{ExtractSemanticFeatures}(template)$
+    \State $F_c \gets \text{GetCostFeatures}(template)$ \Comment{Cached EXPLAIN}
+    \State $F_b \gets \text{GetBehaviorFeatures}(u, \text{window}=60\text{s})$
+    \State $F_S \gets \text{GetSystemState}()$
+    \State
+    \State $A(q) \gets \text{AnomalyScore}(F_s, F_c)$ \Comment{Autoencoder}
+    \State $B(q) \gets \text{BehaviorScore}(F_b)$ \Comment{Rate+novelty+diversity}
+    \State $S(q) \gets \text{SystemScore}(F_S)$ \Comment{Load pressure}
+    \State $T_u \gets \text{GetTrust}(u)$ \Comment{$\in [0,1]$}
+    \State
+    \State $R(q) \gets w_A \cdot A(q) \cdot (1 - \kappa T_u) + w_B \cdot B(q) + w_S \cdot S(q)$
+    \State \Comment{Risk fusion with trust discount, $\kappa=0.5$}
+    \State
+    \If{$R(q) > \theta_{\text{high}}$}
+        \State \Return \textsc{Reject}
+    \ElsIf{$R(q) > \theta_{\text{mid}}$}
+        \State $queue \gets \text{LowPriority}$
+    \Else
+        \State $queue \gets \text{HighPriority}$
+    \EndIf
+    \State
+    \State $cost\_class \gets (F_c.\text{total\_cost} > \theta_{\text{cost}})$ ? \textsc{Expensive} : \textsc{Cheap}
+    \State $budget \gets queue.\text{get\_budget}(cost\_class)$
+    \If{$budget.\text{available}() > 0$}
+        \State $budget.\text{acquire}()$
+        \State \Return \textsc{Admit}($queue$, $cost\_class$)
+    \Else
+        \If{$queue = \text{LowPriority}$ \textbf{and} $\text{ShouldDrop}()$}
+            \State \Return \textsc{Drop}
+        \Else
+            \State \Return \textsc{Enqueue}($queue$, $cost\_class$)
+        \EndIf
+    \EndIf
+\EndProcedure
+\State
+\Procedure{OnQueryComplete}{$q$, $u$, $success$}
+    \State $queue.\text{release}(q.\text{cost\_class})$
+    \If{$success$}
+        \State $\text{UpdateTrust}(u, +\delta)$ \Comment{Gentle increase}
+    \Else
+        \State $\text{UpdateTrust}(u, -\lambda)$ \Comment{Sharp decrease}
+    \EndIf
+    \State $\text{UpdateBehaviorWindow}(u, q)$
+\EndProcedure
+\State
+\Procedure{OnQueryReject}{$q$, $u$}
+    \State $\text{UpdateTrust}(u, -\lambda)$ \Comment{Critical: update on arrival path}
+    \State $\text{UpdateBehaviorWindow}(u, q)$
+\EndProcedure
+\end{algorithmic}
+\end{algorithm}
+
+The algorithm shows the three key update points: (i) trust is updated
+on \emph{both} completion and rejection paths, with the rejection path
+ensuring fast response to floods (Contribution 1.i); (ii) the cost class
+splits the budget so cheap and expensive queries do not contend for the
+same slots (Contribution 4); and (iii) the anomaly score is discounted by
+trust, not zeroed, so a high-trust analyst still cannot issue arbitrarily
+anomalous queries (Contribution 3).

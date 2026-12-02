@@ -1,0 +1,19 @@
+\begin{table}[t]
+\centering
+\caption{Cost fairness: success ratio of the low-cost ($lo$, OLTP) and high-cost ($hi$, analytical) legitimate classes.  A cost-blind defence prefers cheap queries; E9 has no $hi$.  Seed spread $\le$0.02 (DR), 0.09 ($hi$).}\label{tab:fairness}
+\setlength{\tabcolsep}{2pt}
+\scriptsize
+\begin{tabular}{l|cc|cc|cc|cc|cc|cc}
+Scenario & \multicolumn{2}{c|}{No defense} & \multicolumn{2}{c|}{QPS limit} & \multicolumn{2}{c|}{Anomaly (IF)} & \multicolumn{2}{c|}{Anomaly (AE)} & \multicolumn{2}{c|}{Cost-aware} & \multicolumn{2}{c|}{\textbf{Proposed}} \\
+ & $lo$ & $hi$ & $lo$ & $hi$ & $lo$ & $hi$ & $lo$ & $hi$ & $lo$ & $hi$ & $lo$ & $hi$ \\
+\hline
+E4 low-cost flood & 1.000 & 1.000 & 1.000 & 1.000 & 0.989 & 0.034 & 0.877 & 0.235 & 0.691 & 0.303 & 1.000 & 1.000 \\
+E5 high-cost flood & 0.740 & 0.760 & 0.743 & 0.729 & 0.988 & 0.033 & 0.877 & 0.244 & 0.918 & 0.151 & 1.000 & 0.560 \\
+E6 slow flood & 0.827 & 0.833 & 0.806 & 0.833 & 0.988 & 0.034 & 0.876 & 0.244 & 0.929 & 0.286 & 1.000 & 0.642 \\
+E7 semantic repetition & 0.031 & 0.060 & 0.022 & 0.020 & 0.988 & 0.034 & 0.880 & 0.235 & 0.094 & 0.000 & 1.000 & 1.000 \\
+E8 mixed attack & 0.066 & 0.102 & 0.332 & 0.327 & 0.989 & 0.034 & 0.863 & 0.235 & 0.094 & 0.000 & 1.000 & 1.000 \\
+E9 burst + attack & 1.000 & -- & 1.000 & -- & 0.999 & -- & 0.956 & -- & 0.830 & -- & 1.000 & -- \\
+E10 adaptive & 0.244 & 0.245 & 0.225 & 0.146 & 0.681 & 0.000 & 0.862 & 0.244 & 0.906 & 0.160 & 1.000 & 0.451 \\
+\hline
+\end{tabular}
+\end{table}

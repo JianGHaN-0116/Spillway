@@ -1,0 +1,11 @@
+duckdb
+matplotlib
+numpy
+pandas
+Pillow
+psycopg2-binary
+PyMySQL
+reportlab
+scikit-learn
+scipy
+sqlparse

@@ -1,0 +1,52 @@
+% m5: 代理性能边界和扩展性讨论
+% 插入到Section 7 (Discussion and Limitations)
+
+\subsection{Proxy Performance and Scalability}
+\label{sec:proxy_scalability}
+
+\paragraph{Current Performance Boundary.}
+The Python asyncio proxy saturates at approximately 1,300 queries/second on our
+hardware (16-core Xeon). This is primarily a consequence of Python's Global
+Interpreter Lock (GIL), which serializes execution of Python bytecode even in
+an event-driven architecture. The per-query feature extraction (template normalization,
+dictionary lookups, sliding-window updates) and risk computation add 0.64 ms median
+latency (Section~\ref{sec:rq7}), which limits throughput to $\sim$1,500 q/s per core.
+
+This limit is acceptable for the target deployment scenarios (enterprise databases,
+SaaS platforms with 50--500 connections), where aggregate arrival rates rarely exceed
+1,000 q/s, but it would become a bottleneck in high-throughput web-scale settings.
+
+\paragraph{Scaling Strategies.}
+For higher throughput, three strategies are available:
+
+\begin{enumerate}[leftmargin=*,nosep]
+\item \textbf{Compiled implementation.} A Rust, Go, or C++ proxy performing the
+  same feature extraction and risk scoring would eliminate the GIL bottleneck and
+  likely achieve 10--50$\times$ higher throughput. The logic itself is not the
+  bottleneck---template hashing, anomaly scoring, and queue management are all
+  $O(1)$ operations on hash tables.
+
+\item \textbf{Multi-process architecture.} Deploy $k$ proxy instances behind a
+  load balancer, each managing its own subset of identities. Trust and behavior
+  state must be partitioned by identity (hash-based assignment), so each identity's
+  requests always reach the same proxy instance. This scales linearly up to the
+  number of cores.
+
+\item \textbf{Stateless feature extraction + centralized admission.} Extract
+  features at the edge (lightweight, stateless) and send only the feature vector
+  to a central admission controller. This decouples the I/O-bound front-end from
+  the CPU-bound risk computation and amortizes the cost of trust/behavior state
+  across many edge nodes.
+\end{enumerate}
+
+We chose Python for rapid prototyping and ease of integration with the ML
+libraries used for anomaly detection. A production deployment would likely use
+strategy (1) or (2).
+
+\paragraph{Database Backend Limit.}
+Regardless of proxy throughput, the \emph{database} capacity remains the
+fundamental bottleneck. A PostgreSQL instance with 16 connections can serve
+$\sim$3,000 cheap queries/second or $\sim$8 expensive queries/second. No admission
+control can exceed this capacity---it can only decide \emph{which} queries to
+admit. Scaling the database (read replicas, sharding, connection pooling) is
+orthogonal to GuardSQL's design and remains the responsibility of the DBA.

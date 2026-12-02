@@ -1,0 +1,17 @@
+\begin{table}[!t]
+\caption{Benign requests meeting their deadline under bounded E4/E5 archive-derived pressure (\% of planned, three-seed mean). The original attack requests are not replayed.}
+\label{tab:pressure-e2e}
+\centering\small
+\begin{tabular}{lrrrrrr}
+\toprule
+& \multicolumn{2}{c}{No added load} & \multicolumn{2}{c}{E4 profile} & \multicolumn{2}{c}{E5 profile} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+Policy & OLTP & OLAP & OLTP & OLAP & OLTP & OLAP \\
+\midrule
+FIFO & 100.0 & 100.0 & 100.0 & 100.0 & 21.0 & 100.0 \\
+CASA-inspired (8 virtual) & 4.8 & 13.3 & 4.8 & 13.4 & 2.2 & 7.0 \\
+Bouncer adaptation & 100.0 & 100.0 & 100.0 & 100.0 & 11.9 & 99.2 \\
+\sys{} core & 100.0 & 26.6 & 100.0 & 26.5 & 100.0 & 21.5 \\
+\bottomrule
+\end{tabular}
+\end{table}

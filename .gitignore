@@ -1,0 +1,38 @@
+# Local datasets, generated results and calibrated models are managed separately.
+# On this workstation these are directory junctions to ../数据集/.
+/data/
+/results/
+/models/
+/logs/
+/runtime/
+/data/*
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Editors / operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# LaTeX build outputs
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.out
+*.synctex.gz
+*.xdv

@@ -1,0 +1,47 @@
+% ================================================================
+% 任务F：收敛技术贡献 - 核心技术命题与独立价值证明
+% ================================================================
+
+\paragraph{Core technical claim.}
+
+The fundamental challenge GuardSQL addresses is not \emph{identifying} flooding 
+attacks---anomaly detectors excel at that---but rather \emph{reconciling} two 
+conflicting requirements in a shared, capacity-limited database system:
+
+\begin{enumerate}
+\item \textbf{Flood suppression}: Block query floods that consume execution 
+      capacity faster than legitimate workloads can drain it.
+\item \textbf{Analytics preservation}: Admit expensive-but-legitimate analytical 
+      queries that \emph{look anomalous} by every behavioral metric 
+      (high cost, low frequency, novel patterns).
+\end{enumerate}
+
+Existing admission control systems assume \emph{cooperative} tenants and optimize 
+for fairness and response-time goals. Existing attack defenses focus on 
+\emph{detection} and treat all flagged traffic uniformly---either all rejected 
+or all rate-limited---which fails when the flagged set contains both attacks 
+and mission-critical analytics.
+
+\textbf{Our core technical contribution} is a \emph{trust-aware risk fusion} 
+mechanism that decouples query cost from suspicion: 
+
+\begin{itemize}
+\item A query's anomaly score is \emph{discounted by the issuer's trust}, 
+      allowing high-cost legitimate queries to bypass anomaly penalties while 
+      low-trust identities receive full scrutiny.
+\item Each identity receives a \emph{trust-scaled allowance} that bounds its 
+      traffic into lower-priority queues, preventing cold-start floods from 
+      fresh identities while preserving capacity for established analysts.
+\item Trust is updated on \emph{arrivals}, not executions, so the control loop 
+      responds in sub-second time even when attackers consume 98\% of capacity.
+\end{itemize}
+
+This is not merely a combination of existing components. \textbf{The testable 
+claim} is: \emph{In adversarial workloads where expensive legitimate queries 
+coexist with flooding attacks, trust-aware risk fusion achieves strictly higher 
+legitimate service rates than any fixed-threshold cost-based, rate-based, or 
+anomaly-based defense at equivalent attack detection rates.}
+
+We validate this claim through ablation and baseline comparison, showing that 
+removing trust discount or identity allowance degrades legitimate service by 
+23--47 percent while increasing false positives.

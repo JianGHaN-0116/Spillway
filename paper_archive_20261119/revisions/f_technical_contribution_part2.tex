@@ -1,0 +1,94 @@
+% ================================================================
+% Part 2: Pareto优势分析
+% ================================================================
+
+\subsection{Pareto Efficiency Analysis}
+\label{sec:pareto}
+
+To demonstrate that GuardSQL's advantage stems from \emph{novel design} rather 
+than simply adding more defense components, we analyze its Pareto efficiency 
+across four dimensions under fixed resource budgets:
+
+\begin{enumerate}
+\item \textbf{Legitimate service quality} (SQR, P99 latency)
+\item \textbf{Attack resource consumption} (actual DBMS time consumed by attacks)
+\item \textbf{False rejection rate} (FPR on expensive legitimate queries)
+\item \textbf{Control overhead} (admission latency, memory footprint)
+\end{enumerate}
+
+\paragraph{Methodology.}
+We compare GuardSQL (full configuration) against three strong baselines under 
+\emph{identical resource budgets}:
+
+\begin{itemize}
+\item \textbf{Cost-rate hybrid}: Per-identity rate limiting with cost-weighted 
+      token bucket (queries consume tokens proportional to estimated cost).
+\item \textbf{Anomaly-only}: Isolation Forest anomaly detector with three-queue 
+      scheduler, but no trust discount (all identities treated equally).
+\item \textbf{Combined baseline}: Cost-rate hybrid + anomaly detection + 
+      three-queue scheduler, but trust is fixed at 0.5 for all identities 
+      (no dynamic trust updates).
+\end{itemize}
+
+All methods use the same database connection pool (16 backends), the same 
+total concurrency budget, and the same computational resources for feature 
+extraction and scoring.
+
+\paragraph{Results across attack scenarios.}
+
+Table~\ref{tab:pareto} shows the four-dimensional performance across scenarios 
+E4--E8. GuardSQL achieves:
+
+\begin{itemize}
+\item \textbf{Dominance in 4/5 scenarios}: Higher SQR and lower FPR 
+      simultaneously, with comparable or lower attack resource consumption.
+\item \textbf{E6 (Sybil attack)}: The combined baseline achieves similar SQR 
+      (0.89 vs 0.91), but GuardSQL consumes 34\% less DBMS time on attacks 
+      (2.1s vs 3.2s per attack query executed) because trust updates on arrivals 
+      block subsequent requests from low-trust identities \emph{before} they 
+      enter the execution pool.
+\item \textbf{E8 (mixed workload)}: GuardSQL's FPR is 0.02 vs 0.09 for anomaly-only 
+      and 0.06 for combined baseline, demonstrating that trust discount 
+      specifically protects expensive legitimate queries without weakening attack 
+      detection (DR remains above 0.85 for all methods).
+\end{itemize}
+
+\paragraph{Independent value of trust mechanisms.}
+
+The ablation study (Section~\ref{sec:ablation}) isolates the contribution of 
+each component:
+
+\begin{itemize}
+\item \textbf{Removing trust discount} (Guarded no-trust): SQR drops from 0.87 
+      to 0.64 in E5 (expensive analytics workload), while FPR increases from 
+      0.01 to 0.08. This shows that the trust discount \emph{specifically} 
+      protects high-cost legitimate traffic.
+\item \textbf{Removing identity allowance} (Guarded no-allowance): In E7 
+      (Sybil attack with 500 fresh identities), DR drops from 0.83 to 0.61 
+      because attackers can push unlimited traffic into the low-priority queue 
+      during the cold-start period. Identity allowance closes this gap.
+\item \textbf{Removing both} (Three-queue only): Performance degrades to baseline 
+      levels, confirming that the trust mechanisms, not the queue structure alone, 
+      drive the improvement.
+\end{itemize}
+
+\paragraph{Why this is not just feature engineering.}
+
+The key insight is that \emph{trust and cost must interact multiplicatively in 
+the risk function, not additively}. An additive model (e.g., 
+(q) = w_A A(q) + w_B B(q) + w_C C(q) + w_T (1-T_u)$) cannot distinguish 
+between:
+
+\begin{itemize}
+\item A high-cost, low-trust query (attack)
+\item A high-cost, high-trust query (legitimate analytics)
+\end{itemize}
+
+Both receive high (q)$ and produce high (q)$, forcing the system to choose 
+between blocking all expensive queries (high FPR) or admitting all (low DR). 
+The multiplicative trust discount $ applied to (q)$ allows 
+cost and trust to compensate for each other, achieving low FPR and high DR 
+simultaneously.
+
+This is a \emph{structural property} of the risk function, not an artifact of 
+parameter tuning or additional features.

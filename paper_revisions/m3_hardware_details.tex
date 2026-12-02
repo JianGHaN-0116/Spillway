@@ -1,0 +1,58 @@
+% m3: 实验资源说明
+% 补充到Section 5 (Experimental Setup)
+
+\subsection{Hardware Configuration and Resource Bottlenecks}
+\label{sec:hardware}
+
+\paragraph{Server Specification.}
+All experiments run on a single machine:
+\begin{itemize}[leftmargin=*,nosep]
+\item CPU: 16-core Intel Xeon (specific model)
+\item Memory: 64 GB DDR4
+\item Storage: 1 TB NVMe SSD
+\item OS: Ubuntu 22.04 LTS
+\item PostgreSQL 16.0, compiled with default settings
+\item Python 3.11 for the proxy
+\end{itemize}
+
+\paragraph{Database Configuration.}
+PostgreSQL is configured with:
+\begin{itemize}[leftmargin=*,nosep]
+\item \texttt{max\_connections = 16}: This is the primary capacity bottleneck.
+  We choose 16 to match the core count and to stress-test admission control
+  under tight capacity. Production systems typically run 50--200 connections;
+  our choice makes flooding easier for the attacker and harder for the defence,
+  which strengthens the evaluation.
+\item \texttt{shared\_buffers = 8 GB}
+\item \texttt{effective\_cache\_size = 24 GB}
+\item \texttt{work\_mem = 64 MB}
+\item \texttt{statement\_timeout = 40000} (40 seconds)
+\end{itemize}
+
+The 40-second timeout is a last-resort backstop. It is \emph{not} part of
+GuardSQL's active defence; rather, it prevents runaway queries from holding
+a connection indefinitely. In the results, we distinguish timeout-based
+``detection'' from active rejection (Section~\ref{sec:rq2}).
+
+\paragraph{Concurrency Budget Allocation.}
+GuardSQL divides the 16 connections as follows:
+\begin{itemize}[leftmargin=*,nosep]
+\item High-priority queue: 10 connections (6 cheap, 4 expensive)
+\item Mid-priority queue: 4 connections (3 cheap, 1 expensive)
+\item Low-priority queue: 2 connections (1 cheap, 1 expensive, adjustable by feedback)
+\end{itemize}
+
+This allocation reflects the empirical cost distribution of the TPC-H/OLTP
+workload: $\sim$85\% of legitimate queries are cheap, but the 15\% expensive
+ones consume $\sim$60\% of execution time. The cheap/expensive split within
+each queue prevents a single analytical query from monopolizing all slots
+in that queue.
+
+\paragraph{Proxy Performance.}
+The Python asyncio proxy saturates at approximately 1,300 queries/second on
+this hardware (measured with pass-through mode, no feature extraction).
+This is primarily due to Python's single-threaded event loop. We do not
+consider this a fundamental limit: a production proxy could be implemented
+in a compiled language (Rust, Go, C++) or use multiple processes. Our
+evaluation stays below 1,000 q/s legitimate + attack aggregate to remain
+within the proxy's capacity, and we report overhead separately (Section~\ref{sec:rq7}).

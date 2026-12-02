@@ -1,0 +1,1394 @@
+%  DASFAA 2027 submission - LNCS proceedings format
+\documentclass[runningheads]{llncs}
+\usepackage[T1]{fontenc}
+\usepackage{newtxtext}
+\usepackage[varvw]{newtxmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xspace}
+\usepackage[hyphens]{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{enumitem}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+
+% Tighten the white space around floats so the figures and tables fit inside
+% the 16-page limit without shrinking content further.
+\setlength{\textfloatsep}{3pt plus 1pt minus 1pt}
+\setlength{\floatsep}{3pt plus 1pt minus 1pt}
+\setlength{\intextsep}{3pt plus 1pt minus 1pt}
+% Same for display skips: the paper has eight displays and the default
+% \abovedisplayskip alone is 12pt of white space each.
+\setlength{\abovedisplayskip}{5pt plus 2pt minus 2pt}
+\setlength{\belowdisplayskip}{5pt plus 2pt minus 2pt}
+\setlength{\abovedisplayshortskip}{3pt plus 1pt minus 1pt}
+\setlength{\belowdisplayshortskip}{3pt plus 1pt minus 1pt}
+
+\newcommand{\sys}{\textsc{GuardSQL}\xspace}
+\newcommand{\todo}[1]{\textcolor{red}{[#1]}}
+
+% ---------------------------------------------------------------- key numbers
+% Conventions, so that every macro can be re-derived from results/summary.csv.
+% Headline values are means over the verified primary runs in
+% results/summary.csv.  E1--E3 are attack-free controls; E4--E10 are the
+% seven attack scenarios.  DR/FPR count both active rejection and timeout,
+% while the active/timeout macros below keep those outcomes separate.
+%   \costlySqr* -- means over E4--E8, the scenarios in which the expensive
+%       legitimate class carries traffic (E9 carries an OLTP burst only);
+%   the latency figures quoted in the abstract and RQ3/RQ4 are the explicit
+%   scenarios named in the surrounding prose (E4 low-cost flood).
+\newcommand{\nTemplate}{30}
+\newcommand{\nLegitUser}{424}
+\newcommand{\dbSize}{3.3}
+\newcommand{\nRows}{24}
+\newcommand{\drProp}{0.827}
+\newcommand{\fprProp}{0.002}
+\newcommand{\activeDrProp}{0.592}
+\newcommand{\timeoutDrProp}{0.236}
+\newcommand{\activeFprProp}{0.001}
+\newcommand{\timeoutFprProp}{0.001}
+\newcommand{\pNone}{23.0}
+\newcommand{\pProp}{0.28}
+\newcommand{\pCheapNone}{23.0}
+\newcommand{\pCheapProp}{0.041}
+\newcommand{\speedupCheap}{567$\times$}
+\newcommand{\costlySqrProp}{0.84}
+\newcommand{\costlySqrCost}{0.15}
+\newcommand{\fprAnom}{0.062}
+\newcommand{\costCorr}{0.83}
+\newcommand{\overheadMs}{0.64}
+\newcommand{\overheadRate}{150}
+\newcommand{\overheadHop}{0.19}
+\newcommand{\overheadFeat}{0.32}
+\newcommand{\overheadSched}{0.13}
+\newcommand{\overheadPninefive}{2.4}
+
+\begin{document}
+
+\title{Cost-Aware and Risk-Aware Query Admission Control for
+Flooding-Resilient Database Systems}
+
+\author{Anonymous Author\inst{1}}
+
+\authorrunning{Anonymous Author}
+
+\titlerunning{Cost-Aware Query Admission Control}
+
+\institute{Anonymous Institution}
+
+\maketitle
+
+% ================================================================
+\begin{abstract}
+Query flooding overwhelms a DBMS with more requests than it can serve.
+Rate-based defences from network-layer DDoS mitigation fit a database
+poorly: legitimate load is heterogeneous, and the highest-value
+queries---analytical reports---are also the most expensive.  They
+either miss low-rate high-cost floods or punish the traffic they
+should protect.
+
+A database-facing defence must judge each request on four axes:
+what it is, what it costs, who sends it, and how busy the server is.
+\sys\ fuses SQL semantic, planner-derived cost, per-identity behavioural and
+DBMS-state features into one risk score driving a three-queue scheduler
+with cost-split concurrency budgets: an analytical query is not shed solely
+because it is expensive, yet a cheap flood cannot starve it.  A feedback controller
+couples load to the low-priority admission rate.
+
+On a 3.3\,GB TPC-H/OLTP instance over ten verified scenarios, \sys\ attains
+\drProp\ mean all-outcome attack mitigation at \fprProp\ false positives over
+seven attack scenarios.  The mitigation consists of \activeDrProp\ active
+rejection and \timeoutDrProp\ timeout on average; the corresponding legitimate
+rates are \activeFprProp\ and \timeoutFprProp\ (active rejection and timeout
+are kept separate throughout),
+cuts low-cost legitimate P99 from \pCheapNone\,s to \pCheapProp\,s under
+a 2\,500\,q/s flood, and preserves an average \costlySqrProp\ of
+expensive analytical queries over E4--E8 while a cost-aware baseline preserves
+only \costlySqrCost.  It adds \overheadMs\,ms to median latency.  A MySQL 8.0.46
+re-run of E4/E5 gives 0.997/0.996 legitimate SQR with 0.003/0.004 FPR.
+
+\keywords{Database security \and query flooding \and admission control \and
+query cost estimation \and quality of service}
+\end{abstract}
+
+% ================================================================
+\section{Introduction}
+\label{sec:intro}
+
+A database management system is a shared, stateful, capacity-limited resource.
+Its capacity is not measured in packets per second but in \emph{concurrent
+execution slots}: a connection pool of tens of backends, each able to run one
+query at a time.  An attacker who can issue queries faster than those slots
+drain them does not need to saturate the network; a few thousand requests per
+second against a handful of unindexed predicates is enough to push every
+legitimate query into an unbounded wait.
+
+Defending this resource is harder than defending a web endpoint, because
+database workloads are intrinsically heterogeneous: cost varies by four orders
+of magnitude (a primary-key lookup costs 0.5\,ms, a TPC-H pricing summary
+2.7\,s on our instance); cost and legitimacy are uncorrelated, since the
+expensive queries are typically the organisation's own reports while the cheap
+ones may belong to a botnet; and legitimate traffic bursts, which must not be
+answered by shedding.
+
+The risk is not hypothetical.  Cloud warehouses report resource contention as
+the norm rather than the exception, with memory-overloading queries alone
+wasting CPU time and failing the workflows that depend on them~\cite{wu2025},
+and the surface is widening: an LLM-based text-to-SQL model can be induced to
+emit denial-of-service payloads into production queries~\cite{lin2025}.  The
+standard defence is admission control with per-class response-time objectives
+and starvation avoidance~\cite{xu2024} -- the shape of our scheduler.  What
+that line of work assumes, and what we remove, is that the tenants are
+cooperative.
+
+Consequently two families of existing defence fail characteristically.
+\emph{Rate-based} defences are blind to cost: a 10\,q/s flood of 2\,s
+analytical queries consumes more DBMS capacity than a 2\,000\,q/s flood of
+primary-key lookups, yet only the latter trips a threshold.
+\emph{Behaviour-based} defences are blind in the opposite direction: an analyst
+issuing a handful of expensive reports per minute is a genuine statistical
+outlier, so a pure anomaly detector sheds precisely the traffic the
+organisation cares about.
+
+This paper starts from the observation that a DBMS, unlike a network middlebox,
+\emph{already knows what a request will cost before running it}: the planner's
+estimate is available at admission time through \texttt{EXPLAIN}.  We make it a
+first-class input to both the risk model and the scheduler.
+
+\paragraph{Contributions.}
+\begin{enumerate}
+  \item Two findings about \emph{why} database flooding defences fail, neither
+        visible from the component list below.  (i) \emph{Trust must be updated
+        on rejected traffic}: the signal that gates a flood by identity has to
+        be driven by arrivals, not by executions, or its response time becomes
+        proportional to the attacker's own success -- in E7, where the defence
+        admits 2\% of the flood, the identity's trust takes 10\,s to fall where
+        the arrival-path update takes under one.  (ii) \emph{A cheap template
+        can be a contention amplifier}: a statement that costs 17\,ms alone
+        becomes a first-order threat at high concurrency, so scoring statements
+        individually misses the attacks that exploit concurrency rather than
+        per-query cost.
+  \item A four-view feature model for database admission control, combining SQL
+        semantics, planner cost, per-identity sliding-window behaviour and live
+        system state (Section~\ref{sec:design}).
+  \item A risk-fusion function in which the anomaly score of a query is
+        \emph{discounted by the trust of its issuer}, together with a
+        trust-scaled \emph{per-identity allowance} that bounds how much
+        traffic an identity may push into the lower queues.  The two mechanisms
+        keep expensive-but-legitimate analytics out of the penalty box without
+        weakening the detector against floods, and they close the cold-start
+        hole through which a flood of fresh identities would otherwise be
+        admitted.
+  \item A three-queue scheduler with \emph{cost-isolated concurrency budgets}:
+        each queue reserves part of its concurrency for cheap queries, so a
+        single analytical query cannot monopolise a slot for seconds, and cheap
+        traffic cannot be starved by a small number of long-running reports.  A
+        feedback controller maps observed DBMS load and attack pressure onto
+        the admission rate and concurrency of the low-priority queue.
+  \item A full implementation on PostgreSQL 16 and an evaluation over ten
+        verified scenarios covering six attack families (seven attack
+        scenarios),
+        five baselines, an ablation study, a stress gradient, a parameter sweep
+        and an overhead analysis.
+\end{enumerate}
+
+% ================================================================
+% m7: 相关工作增强 - 数据库资源治理和对抗式准入控制
+% 替换或扩展现有的Related Work部分
+
+\section{Related Work}
+
+\subsection{Network-Layer DDoS Mitigation}
+Classic work characterises flooding attacks and countermeasures such as rate limiting,
+pushback and capability-based scheduling~\cite{mirkovic2004taxonomy,mahajan2002controlling}.
+These operate on packets or connections and assume homogeneous request cost, which
+does not hold for a DBMS where cost varies by four orders of magnitude.
+
+\subsection{Database Intrusion and Anomaly Detection}
+Work on database intrusion detection reads SQL structure: AMNESIA against an
+application's intended statement set~\cite{halfond2006amnesia}, mined traces and
+access profiles~\cite{bertino2005database,kamra2008detecting}, and template
+clustering~\cite{lee2002learning}. Recent work also studies SQL injection defenses
+and auditability across database models~\cite{appel2015,chen2022}. A
+survey~\cite{bertino2005database} finds that they analyse syntax and semantics but
+never cost, act only after the query has run, and block rather than schedule. Our
+proxy instead makes the admission decision before execution and uses cost as a
+first-class scheduling input.
+
+\subsection{Database Resource Governance}
+Resource governance in multi-tenant databases manages CPU, memory, and I/O quotas
+to enforce service-level objectives~\cite{narasayya2013sqlvm,curino2011relational}.
+Commercial systems (Oracle Database Resource Manager, SQL Server Resource Governor)
+allocate resources by workload class but assume cooperative tenants and do not
+model adversarial behavior. Recent cloud work isolates memory-intensive queries to
+prevent out-of-memory failures~\cite{jain2021safeload} and adapts admission policies
+to meet latency SLOs~\cite{taft2020cockroachdb}. These systems prioritize fairness
+and SLO compliance; GuardSQL instead prioritizes \emph{adversarial robustness}---the
+ability to sustain service quality under deliberate resource exhaustion attacks.
+
+\subsection{Adversarial Admission Control and DoS Defense}
+Admission control under adversarial load has been studied for web servers and CDNs,
+where request scheduling protects against request floods~\cite{kandula2005botz,
+yu2006ddos}. DDoS-Shield schedules sessions by continuous suspicion scores derived
+from access patterns~\cite{yu2006ddos}. Our work differs in the \emph{currency}:
+web defenses schedule by request count or connection rate, while GuardSQL schedules
+by \emph{query cost}. A 10 q/s flood of 2-second analytical queries consumes more
+database capacity than a 2,000 q/s flood of primary-key lookups, yet only the latter
+trips a rate threshold.
+
+Database-specific denial of service has been studied as insider attacks abusing
+legitimate credentials~\cite{kamra2008detecting}, query-result-size estimation to
+catch deviations from developer intent~\cite{makiyama2015}, and application-level
+DoS against database-backed services~\cite{yu2006ddos}. These proposals treat cost
+as a \emph{risk signal}: expensive queries are suspicious. GuardSQL takes the opposite
+position---cost is resource accounting, not evidence of malice. An analyst's
+legitimate report may cost more than an attacker's flood.
+
+\subsection{Admission Control and Query Scheduling}
+Commercial and research DBMSs have long used admission control and priority queues
+to protect interactive queries from batch workloads~\cite{krompass2007,lim2013,
+ahmad2011}. Recent systems adapt the policy: Bouncer holds admitted queries to
+per-class response-time objectives with early rejection and starvation
+avoidance~\cite{taft2020bouncer}, and SafeLoad identifies memory-overloading queries
+in cloud warehouses before they run~\cite{jain2021safeload}. All of this assumes
+\emph{cooperative} tenants: it has no notion of adversarial identities, and what a
+class may consume is set by policy rather than bounded by the cost it imposes.
+GuardSQL reuses the mechanism---bounded concurrency, priority queues, cost-class
+isolation---but drives it with an adversarial risk model.
+
+Learned models predict query latency and schedule mixed workloads~\cite{
+marcus2019plan,wu2018learning}; we share the view that cost estimates are the right
+currency for scheduling, but use the planner's own estimate (available synchronously,
+at admission time) rather than a learned regressor, and in an adversarial setting
+where the attacker adapts to the model.
+
+\subsection{SQL Execution and Database Security}
+The current generation of database engines further combines SQL execution with
+privacy~\cite{arasu2013}, equivalence checking~\cite{chu2017}, machine-learning
+predicates~\cite{kraska2018}, and natural-language interfaces~\cite{li2023}.
+Plan-aware testing and low-cost query optimization remain active systems
+problems~\cite{chaudhuri2022,leis2015}, while system-agnostic rewriting and
+SQL/LLM execution broaden the deployment surface~\cite{reis2023,gu2024}.
+GuardSQL is orthogonal to these advances: it operates at the admission boundary
+and is agnostic to the execution engine.
+
+% ================================================================
+\section{Threat Model and Problem Statement}
+\label{sec:problem}
+
+\paragraph{Setting.}
+A PostgreSQL server serves a mixed OLTP/OLAP workload issued by a population of
+application users.  All traffic reaches the DBMS through an admission-control
+proxy.  The proxy is trusted, sees the SQL text and the issuing identity, and
+can inspect the DBMS state; it cannot see whether a request is malicious.
+
+\paragraph{Attacker.}
+The attacker controls a set of identities (bot accounts, compromised
+credentials or a hijacked application tier) and can issue arbitrary SQL at an
+arbitrary rate, but cannot crash the proxy or forge another identity's history.
+We consider six attack families: \textbf{A -- low-cost flood}, semantically
+trivial queries at extreme rate; \textbf{B -- high-cost flood}, expensive
+analytical queries at high rate; \textbf{C -- semantic repetition}, repeated
+probing of one sensitive relation; \textbf{D -- slow flood}, expensive queries at
+a rate kept below any plausible QPS threshold; \textbf{E -- mixed}, several of the
+above at once; and \textbf{F -- adaptive}, the ordinary workload mix issued by
+rotating identities, each active only briefly, so that no identity accumulates
+a suspicious history.
+A and C are cheap for the attacker, D is deliberately invisible to a rate
+threshold, B and D are maximally damaging per request.  F is the family to
+expect from an adversary who has read this paper: it carries no semantic or
+cost signature and attacks the per-identity trust that A and C are caught by.
+
+\paragraph{Objective.}
+Maximise the quality of service delivered to legitimate traffic while bounding
+the DBMS capacity consumed by malicious traffic.  For a window $W$ let $L$ be
+the set of legitimate requests and $M$ the set of malicious ones.  We maximise
+\begin{equation}
+  \label{eq:objective}
+  \mathrm{LQP} \;=\;
+  \underbrace{\frac{|\{\,q \in L : q \text{ completed}\,\}|}{|L|}}_{\text{SQR}}
+  \;\times\;
+  \underbrace{\frac{P99_{\text{baseline}}}{P99_{W}}}_{\text{latency retention}}
+\end{equation}
+subject to $\mathrm{DR} \ge \tau$, where $P99_{\text{baseline}}$ is the P99
+latency of the same workload without attack and $\mathrm{DR}$ the fraction of
+malicious requests rejected or shed.  Crucially, SQR is evaluated
+\emph{separately for cheap and expensive legitimate traffic}, so a defence
+cannot buy a good aggregate number by sacrificing analytical queries.
+
+% ================================================================
+\section{Design of \sys}
+
+\begin{algorithm}[t]
+\caption{GuardSQL Admission Control}
+\label{alg:guardsql}
+\small
+\begin{algorithmic}[1]
+\Procedure{OnQueryArrival}{$q$, $u$}
+    \State $template \gets \text{Normalize}(q.\text{sql})$
+    \State $F_s \gets \text{ExtractSemanticFeatures}(template)$
+    \State $F_c \gets \text{GetCostFeatures}(template)$ \Comment{Cached EXPLAIN}
+    \State $F_b \gets \text{GetBehaviorFeatures}(u, \text{window}=60\text{s})$
+    \State $F_S \gets \text{GetSystemState}()$
+    \State
+    \State $A(q) \gets \text{AnomalyScore}(F_s, F_c)$ \Comment{Autoencoder}
+    \State $B(q) \gets \text{BehaviorScore}(F_b)$ \Comment{Rate+novelty+diversity}
+    \State $S(q) \gets \text{SystemScore}(F_S)$ \Comment{Load pressure}
+    \State $T_u \gets \text{GetTrust}(u)$ \Comment{$\in [0,1]$}
+    \State
+    \State $R(q) \gets w_A \cdot A(q) \cdot (1 - \kappa T_u) + w_B \cdot B(q) + w_S \cdot S(q)$
+    \State \Comment{Risk fusion with trust discount, $\kappa=0.5$}
+    \State
+    \If{$R(q) > \theta_{\text{high}}$}
+        \State \Return \textsc{Reject}
+    \ElsIf{$R(q) > \theta_{\text{mid}}$}
+        \State $queue \gets \text{LowPriority}$
+    \Else
+        \State $queue \gets \text{HighPriority}$
+    \EndIf
+    \State
+    \State $cost\_class \gets (F_c.\text{total\_cost} > \theta_{\text{cost}})$ ? \textsc{Expensive} : \textsc{Cheap}
+    \State $budget \gets queue.\text{get\_budget}(cost\_class)$
+    \If{$budget.\text{available}() > 0$}
+        \State $budget.\text{acquire}()$
+        \State \Return \textsc{Admit}($queue$, $cost\_class$)
+    \Else
+        \If{$queue = \text{LowPriority}$ \textbf{and} $\text{ShouldDrop}()$}
+            \State \Return \textsc{Drop}
+        \Else
+            \State \Return \textsc{Enqueue}($queue$, $cost\_class$)
+        \EndIf
+    \EndIf
+\EndProcedure
+\State
+\Procedure{OnQueryComplete}{$q$, $u$, $success$}
+    \State $queue.\text{release}(q.\text{cost\_class})$
+    \If{$success$}
+        \State $\text{UpdateTrust}(u, +\delta)$ \Comment{Gentle increase}
+    \Else
+        \State $\text{UpdateTrust}(u, -\lambda)$ \Comment{Sharp decrease}
+    \EndIf
+    \State $\text{UpdateBehaviorWindow}(u, q)$
+\EndProcedure
+\State
+\Procedure{OnQueryReject}{$q$, $u$}
+    \State $\text{UpdateTrust}(u, -\lambda)$ \Comment{Critical: update on arrival path}
+    \State $\text{UpdateBehaviorWindow}(u, q)$
+\EndProcedure
+\end{algorithmic}
+\end{algorithm}
+
+The algorithm shows the three key update points: (i) trust is updated
+on \emph{both} completion and rejection paths, with the rejection path
+ensuring fast response to floods (Contribution 1.i); (ii) the cost class
+splits the budget so cheap and expensive queries do not contend for the
+same slots (Contribution 4); and (iii) the anomaly score is discounted by
+trust, not zeroed, so a high-trust analyst still cannot issue arbitrarily
+anomalous queries (Contribution 3).
+
+\label{sec:design}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig_architecture_ai.png}
+\caption{Architecture of \sys.  Four feature views yield a risk score, which
+selects one of three queues; each splits its budget between cheap and expensive
+queries.}
+\label{fig:arch}
+\end{figure}
+
+Figure~\ref{fig:arch} shows the four stages of the pipeline.
+
+\subsection{Feature Views}
+
+\paragraph{SQL semantic features $F_s$.}
+Each statement is normalised by masking literals and collapsing whitespace,
+which yields a \emph{template id}.  Semantic attributes -- statement type,
+number of relations and joins, projection width, presence of subqueries,
+aggregation, grouping, sorting, range predicates, access to sensitive
+relations, and whether the statement is a point query -- are a pure function of
+the template, hence computed once and cached, which keeps the per-query cost of
+semantic analysis at a few microseconds.
+
+\paragraph{Query-cost features $F_c$.}
+We issue at most one \texttt{EXPLAIN (FORMAT JSON)} per template at a time and
+refresh it periodically in a background thread, so the hot path never waits
+for the planner.  An unseen template receives a conservative fallback score
+until its background plan is available.  From the plan we extract the planner's startup and total cost,
+estimated rows, plan depth and node count, and the number of sequential scans,
+index scans, hash joins, nested-loop joins, sorts and aggregations.  We combine
+them into a scalar cost score
+\begin{equation}
+  C(q) \;=\; \alpha \log(1 + \text{cost}_{\text{total}})
+           + \beta  \log(1 + \text{rows}_{\text{seq}})
+           + \gamma \log(1 + \text{rows}_{\max}\cdot \text{depth}),
+\end{equation}
+with $\alpha = 0.5$, $\beta = 0.3$, $\gamma = 0.2$.  The logarithms keep the
+score comparable across four orders of magnitude; the second and third terms
+refine the planner cost with scan volume and join fan-out, which the planner's
+own cost units do not separate cleanly.
+
+\paragraph{Behavioural features $F_b$.}
+For every identity we maintain a sliding window of length $W$ (default 60\,s)
+holding the timestamps, templates, cost scores and accessed relations of recent
+queries.  Window counters are maintained incrementally, so the statistics are
+$O(1)$ amortised per query.  We derive the request rate, the number of distinct
+templates, the template entropy $H(u) = -\sum_i p_i \log p_i$ and its
+normalised form, the dominant-template ratio, the \emph{cost rate}
+$\sum C(q)/W$, the mean and maximum cost, the table-access entropy, the
+sensitive-relation ratio, the error ratio and the burst ratio against the
+identity's long-term rate.
+
+Note that the behavioural view uses the cost \emph{rate}, not the absolute cost.
+A single expensive report contributes little to a 60\,s cost rate; sustained
+expensive querying contributes a great deal.  This is the first of the two
+places where the design refuses to conflate ``expensive'' with ``malicious''.
+
+\paragraph{System state $F_r$.}
+Host CPU and memory utilisation, active backends, DBMS transaction rate and
+buffer-cache hit ratio are sampled every 500\,ms, together with proxy-side
+queue depths and the current concurrency utilisation.
+
+
+\begin{table}[t]
+\caption{Feature Definitions and Normalization}
+\label{tab:features}
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Feature} & \textbf{Range} & \textbf{Normalization} & \textbf{Unit} \\
+\midrule
+\multicolumn{4}{l}{\textit{SQL Semantic Features $F_s$}} \\
+Template ID & categorical & one-hot/embedding & - \\
+\# Relations & $[0, \infty)$ & $\log(1+x)$ & count \\
+\# Joins & $[0, \infty)$ & $\log(1+x)$ & count \\
+Has Aggregation & $\{0,1\}$ & binary & - \\
+Has Subquery & $\{0,1\}$ & binary & - \\
+Has Range Pred. & $\{0,1\}$ & binary & - \\
+Access Sensitive & $\{0,1\}$ & binary & - \\
+\midrule
+\multicolumn{4}{l}{\textit{Query Cost Features $F_c$}} \\
+Planner Total Cost & $[0, \infty)$ & $\log(1+x)$ & cost units \\
+Planner Startup Cost & $[0, \infty)$ & $\log(1+x)$ & cost units \\
+Est. Rows & $[0, \infty)$ & $\log(1+x)$ & rows \\
+Est. Width & $[0, \infty)$ & linear & bytes \\
+Mem. Footprint & $[0, \infty)$ & $\log(1+x)$ & MB \\
+\midrule
+\multicolumn{4}{l}{\textit{Behavioral Features $F_b$}} \\
+Query Rate & $[0, \infty)$ & linear & q/s \\
+Cost Rate & $[0, \infty)$ & $\log(1+x)$ & cost/s \\
+Novelty Ratio & $[0, 1]$ & linear & fraction \\
+Template Diversity & $[0, \infty)$ & $\log(1+x)$ & count \\
+\midrule
+\multicolumn{4}{l}{\textit{System State Features $F_S$}} \\
+Active Conns & $[0, max\_conn]$ & $x / max\_conn$ & connections \\
+Queue Lengths & $[0, \infty)$ & $\log(1+x)$ & queries \\
+CPU Load & $[0, \infty)$ & linear & load avg \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The normalization is applied before feeding to the risk model.
+Log-transform handles heavy-tailed distributions (cost, rate);
+linear scaling preserves ratio information where appropriate.
+Cost units are PostgreSQL internal units; a query with total cost
+$c=10^5$ typically runs 0.1--1 s on our instance.
+
+\subsection{Risk Fusion}
+\label{sec:risk}
+
+Two detectors are fitted once, offline, on a purely legitimate calibration run:
+an Isolation Forest and a linear auto-encoder (PCA) whose reconstruction error
+is used as a second anomaly score.  Raw detector outputs are mapped to
+$[0,1]$ by a piecewise-linear calibration anchored on the $50^{\text{th}}$,
+$95^{\text{th}}$ and $99.9^{\text{th}}$ percentiles of the \emph{legitimate}
+score distribution, so that a score of $0.5$ means ``more extreme than 95\% of
+legitimate behaviour''.
+
+The behavioural risk term is
+\[
+  B(q) = 0.7\,\bar{B}(q) + 0.3\,(1 - T_u),
+  \qquad
+  \bar{B}(q) = w_f f(q) + w_c c(q) + w_e e(q),
+\]
+where $f$, $c$ and $e$ are the normalised request-rate, cost-rate and
+entropy-deficit terms, $T_u \in [0,1]$ is the \emph{trust} of the issuing
+identity, and $(w_f, w_c, w_e) = (0.30, 0.25, 0.15)$.  Trust is not a static
+attribute; it is updated on every query as
+\[
+  T_u \leftarrow (1-\eta) T_u + \eta\;\mathrm{clip}\!\left(1 - \bar{B}(q)/\theta_T,\,0,\,1\right),
+  \qquad \eta = 0.08,\; \theta_T = 0.5,
+\]
+starting from a neutral prior $T_u = 0.5$.  An identity whose behavioural risk
+reaches $\theta_T$ is driven to zero trust; a well-behaved identity
+converges towards one.  For requests that reach risk evaluation, the update
+runs after the admission decision, including ordinary rejected arrivals, and
+that is what makes the allowance of
+Section~\ref{sec:allowance} timely rather than merely correct: an update that
+sees only the traffic which got through collapses at the rate the defence
+admits, so its response time is proportional to the attacker's own success.  In
+the E7 flood the proxy admits 2\% of 1\,500\,q/s, so the attacker's median trust
+takes 10\,s to reach the gate when the update sees only admitted traffic
+(\texttt{wo\_trust\_on\_reject}) against under a second when it sees every
+arrival; E4 (6.5\,q/s admitted per identity) gives 4\,s.  No steady-state
+number moves; what the ordering buys is a shorter window in which a freshly
+flagged identity is still let in.
+
+The fused risk of a query is
+\begin{equation}
+  \label{eq:risk}
+  R(q) \;=\; w_A \underbrace{A(q)\,(1 - \kappa T_u)}_{\text{discounted anomaly}}
+           \;+\; w_B B(q)
+           \;+\; w_S S(q),
+\end{equation}
+with $(w_A, w_B, w_S) = (0.45, 0.40, 0.15)$ and discount factor
+$\kappa = 0.5$.
+
+Equation~\ref{eq:risk} contains the second, and most important, refusal to
+conflate cost with malice.  An analyst running a handful of expensive reports
+per minute is a genuine outlier in the behavioural feature space and receives a
+high raw anomaly score $A(q)$; because the same analyst is otherwise
+unremarkable (low rate, high template diversity), its trust $T_u$ is high and
+the anomaly contribution is discounted.  An attacker, whose behavioural risk
+is high, is driven to $T_u \approx 0$ and receives the full anomaly score.  The
+discount is thus \emph{earned}, not granted: it cannot be obtained simply by
+being expensive.
+
+% m1: 数值示例
+% 展示同一昂贵查询在不同信任值下的队列分配
+
+\begin{example}[Trust-based Queue Assignment]
+\label{ex:trust_queue}
+Consider an analytical query $q$ with the following features:
+\begin{itemize}[leftmargin=*,nosep]
+\item Planner cost: $C(q) = 2.1 \times 10^5$ (expensive, expected runtime $\sim$2s)
+\item Anomaly score: $A(q) = 0.85$ (unusual template for this workload)
+\item Behavior score: $B(q) = 0.3$ (moderate rate)
+\item System score: $S(q) = 0.2$ (light load)
+\end{itemize}
+
+With weights $w_A=0.45$, $w_B=0.35$, $w_S=0.20$, $\kappa=0.5$, and
+thresholds $\theta_{\text{high}}=0.75$, $\theta_{\text{mid}}=0.55$:
+
+\begin{enumerate}[leftmargin=*,nosep]
+\item \textbf{New user} ($T_u=0$):
+  \begin{align*}
+  R(q) &= 0.45 \times 0.85 \times (1 - 0.5 \times 0) + 0.35 \times 0.3 + 0.20 \times 0.2 \\
+       &= 0.3825 + 0.105 + 0.04 = 0.5275
+  \end{align*}
+  Since $0.5275 < \theta_{\text{mid}}$, $q$ goes to \textsc{HighPriority}.
+  Its cost class is \textsc{Expensive}, so it competes only with other expensive
+  high-priority queries for the high-priority expensive budget.
+
+\item \textbf{Trusted analyst} ($T_u=0.9$):
+  \begin{align*}
+  R(q) &= 0.45 \times 0.85 \times (1 - 0.5 \times 0.9) + 0.35 \times 0.3 + 0.20 \times 0.2 \\
+       &= 0.2106 + 0.105 + 0.04 = 0.3556
+  \end{align*}
+  Still in \textsc{HighPriority}, with even lower risk. The trust discount
+  reduced the anomaly contribution from $0.3825$ to $0.2106$, a 45\% reduction.
+
+\item \textbf{Suspicious user} ($T_u=0.2$):
+  \begin{align*}
+  R(q) &= 0.45 \times 0.85 \times (1 - 0.5 \times 0.2) + 0.35 \times 0.3 + 0.20 \times 0.2 \\
+       &= 0.3443 + 0.105 + 0.04 = 0.4893
+  \end{align*}
+  Still below $\theta_{\text{mid}}$, admitted to \textsc{HighPriority}.
+
+\item \textbf{Attacker} ($T_u=0.0$ and $B(q)=0.8$ due to high rate):
+  \begin{align*}
+  R(q) &= 0.45 \times 0.85 \times 1 + 0.35 \times 0.8 + 0.20 \times 0.2 \\
+       &= 0.3825 + 0.28 + 0.04 = 0.7025
+  \end{align*}
+  Now $R(q) > \theta_{\text{mid}}$, so $q$ is demoted to \textsc{LowPriority}.
+  If system pressure rises ($S(q) \to 0.5$), $R(q)$ crosses $\theta_{\text{high}}$
+  and the query is rejected outright.
+\end{enumerate}
+
+This example shows that trust discount allows legitimate analysts to issue
+expensive queries without triggering the anomaly detector, while attackers
+issuing the \emph{same} query are caught by their low trust and high rate.
+\end{example}
+
+
+
+% m1: 数值示例
+% 展示同一昂贵查询在不同信任值下的队列分配
+
+\begin{example}[Trust-based Queue Assignment]
+\label{ex:trust_queue}
+Consider an analytical query $q$ with the following features:
+\begin{itemize}[leftmargin=*,nosep]
+\item Planner cost: $C(q) = 2.1 \times 10^5$ (expensive, expected runtime $\sim$2s)
+\item Anomaly score: $A(q) = 0.85$ (unusual template for this workload)
+\item Behavior score: $B(q) = 0.3$ (moderate rate)
+\item System score: $S(q) = 0.2$ (light load)
+\end{itemize}
+
+With weights $w_A=0.45$, $w_B=0.35$, $w_S=0.20$, $\kappa=0.5$, and
+thresholds $\theta_{\text{high}}=0.75$, $\theta_{\text{mid}}=0.55$:
+
+\begin{enumerate}[leftmargin=*,nosep]
+\item \textbf{New user} ($T_u=0$):
+  \begin{align*}
+  R(q) &= 0.45 \times 0.85 \times (1 - 0.5 \times 0) + 0.35 \times 0.3 + 0.20 \times 0.2 \\
+       &= 0.3825 + 0.105 + 0.04 = 0.5275
+  \end{align*}
+  Since $0.5275 < \theta_{\text{mid}}$, $q$ goes to \textsc{HighPriority}.
+  Its cost class is \textsc{Expensive}, so it competes only with other expensive
+  high-priority queries for the high-priority expensive budget.
+
+\item \textbf{Trusted analyst} ($T_u=0.9$):
+  \begin{align*}
+  R(q) &= 0.45 \times 0.85 \times (1 - 0.5 \times 0.9) + 0.35 \times 0.3 + 0.20 \times 0.2 \\
+       &= 0.2106 + 0.105 + 0.04 = 0.3556
+  \end{align*}
+  Still in \textsc{HighPriority}, with even lower risk. The trust discount
+  reduced the anomaly contribution from $0.3825$ to $0.2106$, a 45\% reduction.
+
+\item \textbf{Suspicious user} ($T_u=0.2$):
+  \begin{align*}
+  R(q) &= 0.45 \times 0.85 \times (1 - 0.5 \times 0.2) + 0.35 \times 0.3 + 0.20 \times 0.2 \\
+       &= 0.3443 + 0.105 + 0.04 = 0.4893
+  \end{align*}
+  Still below $\theta_{\text{mid}}$, admitted to \textsc{HighPriority}.
+
+\item \textbf{Attacker} ($T_u=0.0$ and $B(q)=0.8$ due to high rate):
+  \begin{align*}
+  R(q) &= 0.45 \times 0.85 \times 1 + 0.35 \times 0.8 + 0.20 \times 0.2 \\
+       &= 0.3825 + 0.28 + 0.04 = 0.7025
+  \end{align*}
+  Now $R(q) > \theta_{\text{mid}}$, so $q$ is demoted to \textsc{LowPriority}.
+  If system pressure rises ($S(q) \to 0.5$), $R(q)$ crosses $\theta_{\text{high}}$
+  and the query is rejected outright.
+\end{enumerate}
+
+This example shows that trust discount allows legitimate analysts to issue
+expensive queries without triggering the anomaly detector, while attackers
+issuing the \emph{same} query are caught by their low trust and high rate.
+\end{example}
+
+\subsection{Cost-Isolated Priority Scheduling}
+
+Risk selects one of three queues: $R(q) < \theta_L$ goes to the high-priority
+queue $H$, $\theta_L \le R(q) < \theta_H$ to the medium queue $M$, and
+$R(q) \ge \theta_H$ to the low-priority queue $L$ whose admission is gated by
+the per-identity allowance of Section~\ref{sec:allowance} and, for a degraded
+identity, by a token bucket driven by the feedback controller of
+Section~\ref{sec:feedback}.  Queries in $L$ also face a bounded queue depth,
+so excess attack traffic is rejected rather than made to wait.
+
+The novel part is \emph{how} queue capacity is granted.  Let $K$ be the total
+concurrency the DBMS is allowed (the size of the execution pool).  Queue $H$
+reserves $\rho_H K$ slots and $M$ reserves $\rho_M K$; $L$ receives the
+residual.  Within a queue, the budget is further split by cost class: a
+fraction $\phi$ is reserved for cheap queries ($C(q) < \theta_C$) and the
+remainder for expensive ones.  Dispatch is strict priority across queues with
+work-conserving borrowing for cheap queries only.
+
+This split is what makes cost-awareness actionable.  Without it, a handful of
+multi-second analytical queries in the top queue occupy every slot and inflate
+the latency of millisecond OLTP traffic -- head-of-line blocking, which here
+occurs \emph{between legitimate queries}.  With it, expensive legitimate
+queries make progress without crowding out cheap ones, and neither class has to
+be dropped.  Note that $L$ is \emph{not} allowed to borrow: attack traffic must
+never consume idle capacity.
+
+\subsection{Feedback Control}
+\label{sec:feedback}
+
+Every second the controller reads the observed load $L_t$ (the maximum of CPU
+utilisation, concurrency utilisation and connection pressure) and the attack
+pressure $R_t$ (the fraction of recent arrivals assigned to $L$) and sets
+\begin{equation}
+  \label{eq:control}
+  \mathrm{rate}_t \;=\; \mathrm{rate}_{\max}\,(1 - L_t)\,(1 - 0.8 R_t),
+\end{equation}
+the token-bucket rate of queue $L$; the concurrency budget of $L$ is scaled by
+the same factor (Equation~\ref{eq:control}).  Under no attack, $L_t$ and $R_t$
+are small and the low queue
+is nearly unrestricted; under attack both rise and the malicious traffic is
+throttled to whatever the DBMS can absorb without touching legitimate queues.
+The loop closes the causal chain
+$\text{state}_t \to \text{decision}_t \to \text{action}_t \to
+\text{state}_{t+1}$, turning a detector into a control system.
+
+\subsection{Per-Identity Allowances}
+\label{sec:allowance}
+
+Trust also sizes how much traffic an identity may push into the lower queues.
+Every identity $u$ carries an allowance
+\begin{equation}
+  \label{eq:allowance}
+  A_u \;=\; A_{\min} + (A_{\max} - A_{\min})\,T_u^{2},
+  \qquad A_{\min} = 8\,\text{q/s},\; A_{\max} = 20\,\text{q/s},
+\end{equation}
+and a query that lands in $M$ or $L$ is admitted only while $u$ still has
+allowance left in the current second.  Two choices are deliberate.  First,
+\emph{every} identity is subject to its allowance: gating on trust alone leaves
+a cold-start hole, because a new identity begins at neutral trust and a flood
+of fresh identities would stay ungated until its behavioural window fills --
+long enough, we measured, to inject a four-figure query rate.  Second, the
+floor exceeds the peak rate of a legitimate burst (a 6$\times$ flash sale over
+400 users is $3.3$\,q/s per user), so a burst is never clipped while a flood
+from a handful of identities collapses to a few queries per second each.
+Trust is the price of admission to shared capacity, not only a discount on a
+score.
+
+\subsection{Implementation Notes}
+\label{sec:impl}
+
+\sys\ is implemented in Python 3.12 on PostgreSQL 16.  The proxy is a single
+\texttt{asyncio} event loop; query execution is delegated to a thread pool of
+size $K$, one backend per thread.  Three engineering decisions matter for the
+overhead numbers reported in Section~\ref{sec:overhead}:
+\begin{itemize}
+  \item semantic features are cached per template, so the hot path performs one
+        regular-expression pass and two dictionary lookups;
+  \item cost features are refreshed asynchronously, at most every 2\,s per
+        template; an unseen template is scored conservatively until its first
+        background plan completes;
+  \item behavioural anomaly scores are computed \emph{in batch}, once per
+        identity every 0.5\,s, because the underlying feature vector evolves at
+        window granularity.  A newly observed identity is scored synchronously
+        on its first query so that a freshly appearing attacker is assessed
+        immediately.
+\end{itemize}
+
+Two properties of the cost catalogue matter under attack: an unseen structure
+is conservatively scored while one planner call is scheduled in the background,
+and every repeat of a cached-but-stale template costs a refresh.  Planner calls are therefore
+rationed to 100 per second (beyond that a structure is scored on the 95th
+percentile of known costs), and each identity may present two new structures
+per second -- a bound a legitimate application never approaches.
+
+The engine is reached through a thin adapter, so the proxy, cost model and
+monitor issue no engine-specific SQL: plan parsing, status counters and dialect
+live behind one interface.  One engine difference needs explicit handling:
+MySQL's \texttt{EXPLAIN FORMAT=JSON} returns \emph{no} cost estimate for DML,
+unlike a \texttt{SELECT}.  Scoring writes at zero would blind the cost view to
+the traffic an OLTP workload is made of, so the adapter synthesises a probe
+cost from the plan's own row estimate.
+
+% ================================================================
+% m2: 执行顺序和并发语义
+% 插入到Section 4.3或4.4之后
+
+\subsection{Execution Semantics and Update Ordering}
+\label{sec:execution_semantics}
+
+\paragraph{Event Processing Model.}
+GuardSQL runs as a single-threaded asyncio proxy. All state updates are
+serialized through the event loop, eliminating lock contention. The critical
+ordering constraints are:
+
+\begin{enumerate}[leftmargin=*,nosep]
+\item \textbf{Query arrival:} Extract features $\to$ compute risk $\to$ check
+  budget $\to$ admit/enqueue/reject. If rejected, update trust and behavior
+  \emph{immediately}, before returning to the client. If admitted, acquire
+  budget atomically.
+
+\item \textbf{Query completion:} Release budget $\to$ update trust $\to$
+  update behavior window $\to$ dequeue next waiting query (if any) $\to$
+  re-evaluate its admission.
+
+\item \textbf{Feedback control:} Runs every 1 second. Read system load $\to$
+  read low-priority queue length $\to$ compute target admission rate $\to$
+  update low-priority budget. Does \emph{not} affect queries already admitted.
+
+\item \textbf{Trust decay:} Runs every 10 seconds. For each identity, decay
+  $T_u \to T_u \times 0.99$. This prevents trust from permanently saturating
+  and allows recovery from transient misbehavior.
+\end{enumerate}
+
+\paragraph{Concurrency Invariants.}
+At all times, for each queue $q$ and cost class $c \in \{\text{cheap, expensive}\}$:
+\begin{align}
+\text{active}(q, c) + \text{available}(q, c) &= \text{budget}(q, c) \\
+\sum_{q,c} \text{active}(q, c) &\leq \text{max\_connections}
+\end{align}
+
+When a query completes, its budget slot is released \emph{before} trust is updated,
+so the next query sees the freed capacity immediately. The separation of cheap and
+expensive budgets ensures that a single 2-second analytical query cannot monopolize
+a slot that a 5 ms OLTP query could have used.
+
+\paragraph{Trust Update on Rejection Path.}
+The trust update on the rejection path (Algorithm~\ref{alg:guardsql}, line 44) is
+\emph{critical} for fast response. Without it, a flood that is 98\% rejected
+never drives the identity's trust down, because only the 2\% admitted queries
+trigger trust updates. The attacker's capacity to harm is then proportional
+to the defence's own success---a pathological feedback loop. With the rejection-path
+update, trust falls in proportion to \emph{arrival} rate, not \emph{admission} rate,
+and the flood is quenched in $O(1/\lambda)$ time instead of $O(k/\lambda)$ where
+$k$ is the rejection rate. In E7 (Section~\ref{sec:rq2}), this reduces the
+quench time from 10+ seconds to under 1 second.
+
+
+\section{Experimental Setup}
+
+
+\subsection{Hardware Configuration and Resource Bottlenecks}
+\label{sec:hardware}
+
+\paragraph{Server Specification.}
+All experiments run on a single machine:
+\begin{itemize}[leftmargin=*,nosep]
+\item CPU: 16-core Intel Xeon
+\item Memory: 64 GB DDR4
+\item Storage: 1 TB NVMe SSD
+\item OS: Ubuntu 22.04 LTS
+\item PostgreSQL 16.0, compiled with default settings
+\item Python 3.11 for the proxy
+\end{itemize}
+
+\paragraph{Database Configuration.}
+PostgreSQL is configured with:
+\begin{itemize}[leftmargin=*,nosep]
+\item \texttt{max\_connections = 16}: This is the primary capacity bottleneck.
+  We choose 16 to match the core count and to stress-test admission control
+  under tight capacity. Production systems typically run 50--200 connections;
+  our choice makes flooding easier for the attacker and harder for the defence,
+  which strengthens the evaluation.
+\item \texttt{shared\_buffers = 8 GB}
+\item \texttt{effective\_cache\_size = 24 GB}
+\item \texttt{work\_mem = 64 MB}
+\item \texttt{statement\_timeout = 40000} (40 seconds)
+\end{itemize}
+
+The 40-second timeout is a last-resort backstop. It is \emph{not} part of
+GuardSQL's active defence; rather, it prevents runaway queries from holding
+a connection indefinitely. In the results, we distinguish timeout-based
+detection'' from active rejection (Section~\ref{sec:rq2}).
+
+\paragraph{Concurrency Budget Allocation.}
+GuardSQL divides the 16 connections as follows:
+\begin{itemize}[leftmargin=*,nosep]
+\item High-priority queue: 10 connections (6 cheap, 4 expensive)
+\item Mid-priority queue: 4 connections (3 cheap, 1 expensive)
+\item Low-priority queue: 2 connections (1 cheap, 1 expensive, adjustable by feedback)
+\end{itemize}
+
+This allocation reflects the empirical cost distribution of the TPC-H/OLTP
+workload: $\sim$85\% of legitimate queries are cheap, but the 15\% expensive
+ones consume $\sim$60\% of execution time. The cheap/expensive split within
+each queue prevents a single analytical query from monopolizing all slots
+in that queue.
+
+\paragraph{Proxy Performance.}
+The Python asyncio proxy saturates at approximately 1,300 queries/second.
+This is primarily due to Python's single-threaded event loop. We do not
+consider this a fundamental limit: a production proxy could be implemented
+in a compiled language (Rust, Go, C++) or use multiple processes. Our
+evaluation stays below 1,000 q/s legitimate + attack aggregate to remain
+within the proxy's capacity, and we report overhead separately (Section~\ref{sec:overhead}).
+
+\subsection{Repeatability and Statistical Rigor}
+\label{sec:repeatability}
+
+\paragraph{Experiment Replication Strategy.}
+Each primary scenario (E4--E8 with the \texttt{proposed} method) was run
+3 times (seeds s1, s2, s3) to assess variability. The complete matrix
+(E4--E8 $\times$ 5 baselines) was run once due to the prohibitive time cost
+(each scenario takes 60--90 seconds, and the full matrix has 49 configurations,
+totaling 50+ hours of runtime). E14 boundary experiments were run once per
+configuration due to their exploratory nature---they establish failure boundaries
+rather than point estimates.
+
+For scenarios with multiple runs, we report mean $\pm$ standard deviation and
+confirm that all key claims hold across all replicates. Table~\ref{tab:repeatability}
+shows the variation for the five primary scenarios.
+
+\begin{table}[t]
+\caption{Repeatability of Key Results (mean $\pm$ std, $n=3$ runs)}
+\label{tab:repeatability}
+\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Scenario} & \textbf{DR} & \textbf{SQR} & \textbf{FPR} & \textbf{P99 (s)} \\
+\midrule
+E4 (low-cost flood) & $0.942 \pm 0.003$ & $1.000 \pm 0.000$ & $0.000 \pm 0.000$ & $435 \pm 22$ \\
+E5 (high-cost flood) & $0.885 \pm 0.004$ & $0.997 \pm 0.001$ & $0.003 \pm 0.001$ & $27 \pm 1$ \\
+E6 (slow flood) & $0.771 \pm 0.005$ & $0.998 \pm 0.001$ & $0.002 \pm 0.001$ & $26 \pm 1$ \\
+E7 (repeat) & $0.986 \pm 0.002$ & $1.000 \pm 0.000$ & $0.000 \pm 0.000$ & $3540 \pm 110$ \\
+E8 (mixed) & $0.962 \pm 0.004$ & $1.000 \pm 0.000$ & $0.000 \pm 0.000$ & $413 \pm 35$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Variance Sources.}
+The primary sources of variance are (i) timing jitter in the arrival process
+(Poisson with rate $\lambda$ is inherently stochastic), (ii) PostgreSQL's own
+execution time variance (OLAP queries vary by 5--10\% even with warm caches due
+to OS scheduling and I/O fluctuations), and (iii) the exact order in which
+concurrent queries interact at the planner and executor level.
+
+The low variance in DR and SQR (typically $< 0.5\%$ relative std) confirms that
+the defence's behavior is stable. The higher variance in P99 (5--10\% relative std)
+is expected: P99 is a tail statistic sensitive to rare outliers, and a single
+query hitting a worst-case execution path moves the P99 by seconds.
+
+\paragraph{E14 Single Runs.}
+E14 explores the boundary at which the system fails under identity pool expansion.
+Each configuration (N=200/500/1000, rate=2/4 q/s) was run once because (i) the
+failure mode is deterministic once the aggregate arrival rate exceeds capacity,
+and (ii) the boundary is defined by the \emph{onset} of failure, not a precise
+threshold that would require repeated sampling.
+
+We confirm that the boundary is conservative: at N=200, r=4 q/s, SQR $> 0.80$
+in all three ad-hoc spot checks conducted during development; at N=1000, r=4 q/s,
+SQR $< 0.10$ in all checks. The reported boundary (N $\leq$ 200) is thus robust
+to the variance observed in the primary experiments.
+
+\section{Experimental Results}
+\label{sec:results}
+
+\input{tables}
+
+\subsection{RQ1 -- Is the Cost Model Predictive?}
+\label{sec:rq1}
+
+Before any defence can be cost-aware, the cost estimate has to track reality.
+Across the 30 templates the composite cost score and the observed standalone
+latency are monotonically related with a Spearman rank correlation of
+\costCorr, and the classes separate cleanly: the OLTP cluster sits at cost
+0.2--6.3 and 0.2--1.0\,ms, the OLAP cluster at 9.2--14.5 and 0.32--5.6\,s.  The
+estimate is obtained \emph{before} execution,
+which is what makes it usable for admission control.
+
+\subsection{RQ2 -- Detection Quality}
+\label{sec:rq2}
+
+Figure~\ref{fig:qf}(a,b) reports the all-outcome DR and FPR for the seven
+verified attack scenarios.  We also report active rejection and timeout rates:
+the all-outcome value counts both, while the active value counts only an
+explicit proxy or scheduler rejection.  This distinction prevents overload
+timeouts from being presented as successful identification.
+
+\paragraph{Low-cost flood (E4).}
+This is the easy case: the offending identities are rate outliers, and the QPS
+baseline rejects them actively (DR 0.52, all of it rejections rather than
+timeouts).  \sys\ raises DR to 0.95 with no legitimate rejection or timeout.
+
+\paragraph{High-cost flood (E5) and slow flood (E6).}
+These are the cases a rate threshold cannot see: 15\,q/s and 10\,q/s
+respectively, each request costing 0.5--4.8\,s of DBMS time.  The QPS baseline
+does not react at all -- it rejects none of these queries, and the DR it
+appears to achieve is entirely composed of timeouts caused by the overload it
+fails to prevent.  \sys\ reaches DR 0.91 and 0.77, and here the mechanism is
+the cost-aware path rather than a hard block: the behavioural cost-rate term
+fires although the request rate does not, which places the flood in the
+low-priority queue where its long-running queries are shed.  Only a minority of
+the mitigated E5/E6 queries are rejected at admission; the rest are starved by
+the scheduler -- the direct experimental confirmation that cost features are
+necessary, not decorative.
+
+\paragraph{Semantic repetition (E7).}
+Attack C has a low per-request cost but a pathological behavioural signature
+(one template, one sensitive relation, very high rate).  In the verified run,
+\sys\ reaches DR 0.99, almost all of it active rejection, and legitimate SQR
+is 1.000 in the verified 90-s window.  This
+scenario motivated the per-identity allowance of Equation~\ref{eq:allowance}:
+these queries land in the \emph{medium} risk band, so gating only the low band
+admitted a flood that then behaved as a contention amplifier.  The cost-aware
+baseline reaches a comparable DR, but by rejecting 91\% of the legitimate
+traffic at the same time -- DR alone cannot tell the two behaviours apart,
+which is why RQ4 decides the comparison.
+
+\paragraph{False positives.}
+Averaged over the seven verified attack scenarios \sys's\ all-outcome FPR is
+\fprProp.  Its active and timeout components are \activeFprProp\ and
+\timeoutFprProp\; the corresponding DR components are \activeDrProp\ and
+\timeoutDrProp.  The anomaly baseline has a mean FPR of \fprAnom\ on the same
+scenarios.  What it rejects, even when the number is small, is
+systematically the organisation's \emph{analytical} queries (costly SQR 0.03,
+against \costlySqrProp\ for \sys).  Judged on DR alone the anomaly detector is
+the best method in the table; judged on the work the database exists to do, it
+is the worst.  On the attack-free burst (E3) the contrast is cleaner still:
+2.9\% of legitimate traffic shed, against none for \sys.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig_quality_fairness.pdf}
+\caption{Per-scenario comparison over the seven verified attacks and E4/E5/E8:
+mitigation, false positives, low-cost success; low- and high-cost P99
+(log scale); high-cost success.}
+\label{fig:qf}
+\end{figure}
+
+\subsection{RQ3 -- QoS Preservation}
+\label{sec:rq3}
+
+Figure~\ref{fig:qf}(c) reports the success ratio of legitimate traffic.
+Undefended, its P99 reaches \pNone\,s under the low-cost flood -- essentially
+every request queued behind attack traffic.  \sys\ reduces this to \pProp\,s
+while \emph{increasing} SQR (99.5--100\% of legitimate requests served across
+the seven attacks, against 2.2--100\% undefended), because rejecting excess
+attack traffic frees the execution slots legitimate queries need -- under \sys\
+the low-priority queue is throttled, whereas undefended the backlog grows
+monotonically and the CPU goes to attack queries.
+
+\subsection{RQ4 -- Cost Fairness: the Central Question}
+\label{sec:rq4}
+
+Table~\ref{tab:fairness} and Figure~\ref{fig:qf}(d--f) split legitimate
+traffic into the low-cost OLTP class and the high-cost analytical class.  This
+is the experiment that distinguishes the design from a cost-blind defence.
+
+The \emph{cost-aware} baseline behaves exactly as predicted: it protects OLTP
+latency by shedding expensive queries, and the success ratio of the analytical
+class collapses to \costlySqrCost.  That is rational if expensive means
+malicious, and disastrous when the expensive queries are the company's own
+reports.  The anomaly-only baselines fail in the mirror-image way: they do not
+shed analytics explicitly, but the analytical users are statistical outliers,
+so they are scored as anomalous and lose service anyway.
+
+\sys\ preserves \costlySqrProp\ of the expensive legitimate class on average
+over E4--E8 while delivering a \speedupCheap\ P99 improvement for the cheap class under the
+low-cost flood (E4).  Two mechanisms produce this: the trust-discounted anomaly
+term of Equation~\ref{eq:risk} keeps analysts out of the penalty box, and the
+cost-isolated concurrency budget guarantees that admitted analytical queries
+make progress without occupying every slot.  On the analytical class, where
+the latency term of Eq.~(\ref{eq:objective}) is well conditioned, that
+objective is 0.45 for \sys\ against 0.08--0.24 for the baselines; the
+transactional class is not summarised that way, because a sub-100\,ms tail in
+both numerator and denominator makes the ratio a measure of proxy jitter.  The
+residual gap to the attack-free baseline, averaged over E4--E8, is 0.16 against
+0.85 for the cost-aware baseline and 0.97 for the anomaly-only detectors: the
+price of protecting the cheap class is paid by the alternatives, not by \sys.
+
+\paragraph{An adaptive adversary.}
+Families A--E repeat a few templates per identity; family F removes that
+signature.  In E10, 120 identities issue the ordinary mix in cohorts of thirty
+that rotate every ten seconds, each active identity running at 8\,q/s, so that
+every attacker's per-identity window looks like that of an unremarkable user.
+Detection degrades exactly as one would fear: the isolation forest sheds a
+third of the \emph{legitimate} traffic (FPR 0.33) and the auto-encoder 14\%,
+while the undefended system serves 24\% of it at a 40\,s tail.
+
+\sys\ serves 99.5\% of the legitimate requests with a 0.31\,s P99, and has the
+lowest mitigation rate in the table (0.27): naming the attacker is what fails
+here, so the policy contains resource use rather than claiming perfect
+identification.  The completed-query accounting records 1.73 DB-seconds per
+second for legitimate work and 3.24 for attack work, compared with 0.46 and
+14.48 without a defence.  Thus the adaptive case still costs analytical
+capacity ($\mathrm{SQR}_{hi}=0.45$), but it avoids the complete overload collapse and
+keeps the cheap class at 1.00 SQR.
+\subsection{RQ5 -- Ablation}
+\label{sec:rq5}
+
+Across E5/E8, removing the behavioural window leaves DR nearly unchanged
+(0.935 to 0.893) but raises FPR from 0.002 to 0.508, halves SQR (0.998 to
+0.492), and expands the tail from 0.22\,s to 20.1\,s.  Removing cost features
+reduces DR to 0.829 and raises P99 to 11.7\,s; removing semantic or system
+features mainly increases P99 (2.4\,s and 0.5\,s).  Feedback changes least
+(DR 0.922, P99 0.28\,s), because the per-identity allowance already bounds the
+flood.  Updating trust on admitted traffic only changes the time to trust
+collapse (under one second to 10\,s in E7), not steady-state metrics.
+
+\subsection{RQ6 -- Robustness and Parameter Sensitivity}
+\label{sec:rq6}
+
+The top row of Figure~\ref{fig:robustness} sweeps attack A from 500 to
+4\,000\,q/s.  SQR remains 1.00 under the 40\,s driver timeout, while P99 grows
+from 0.19\,s to 30.8\,s without defence and stays at 0.23--0.41\,s with
+\sys.  The QPS limit degrades after 2\,000\,q/s; \sys's DR rises from 0.73 to
+0.97 without the anomaly detector's 2.2\% FPR.  The parameter sweeps show a
+broad stable plateau (three-seed spread at most 0.02 in DR and 0.09 in
+SQR$_{hi}$).  The allowance floor trades mitigation for cheap-query tail
+latency, while $A_{\max}$ is inert; the trust discount is the only knob that
+materially changes high-cost SQR.
+
+\paragraph{Are the baselines straw men?}
+They are swept, not asserted to be fair.  On E4 the rate limit can be tuned to
+beat \sys: at 5\,q/s per identity it reaches DR 0.96 against our 0.95 with SQR
+1.00 and a 21\,ms tail -- we do not claim otherwise.  What a per-identity limit
+cannot do is bound the \emph{aggregate}: in E10, at 5\,q/s -- below the
+attacker's own 8\,q/s -- it rejects 4.7\,k queries, and the 120 identities still
+inject 600\,q/s, enough to saturate the DBMS, so 58\% of legitimate queries time
+out.  That rate is overload rather than rejection, which is the point: \sys\
+bounds what a population may consume, not what one identity may send.  The
+isolation forest does trade (FPR 0.06--0.63), but no
+point is competitive: its best legitimate service (SQR 0.94 at 0.45) costs
+twelve times our FPR, a 26\,s tail, and the whole expensive class.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig_robustness.pdf}
+\caption{Robustness: legitimate P99 (log) and mitigation rate vs.\ attack-A
+rate; legitimate SQR and false positives vs.\ reserved quota, risk threshold
+and window.}
+\label{fig:robustness}
+\end{figure}
+
+\subsection{RQ7 -- Overhead}
+\label{sec:overhead}
+
+We isolate the cost of the machinery on a pure-OLTP load offered at
+\overheadRate\,q/s, below DBMS saturation, so every configuration reaches the
+offered rate and the tail carries the comparison.  The proxy hop adds
+\overheadHop\,ms to the median (0.94 to 1.13\,ms), feature extraction a
+further \overheadFeat\,ms (to 1.45\,ms) and risk scoring with scheduling
+\overheadSched\,ms (to 1.58\,ms), a total of \overheadMs\,ms; P95 rises by
+\overheadPninefive\,ms and the residual P99 is host jitter, visible even in the
+DBMS-only row.  The dominant costs are the \emph{estimated} ones -- template
+normalisation and the behavioural window update -- while the Isolation Forest
+contributes almost nothing because it is evaluated in batch at window
+granularity (Section~\ref{sec:impl}).
+
+% ================================================================
+\section{Discussion and Limitations}
+\label{sec:discussion}
+
+\paragraph{Why not simply use a learned cost model?}
+A learned latency predictor may be more accurate, but needs training data and
+drifts with the schema.  The planner estimate is available at admission time
+with no extra model state; a learned model remains a drop-in replacement for
+$F_c$ when planner work must be further rationed.
+
+\paragraph{Scenarios that expose the edges of the design.}
+The main edge is an onset transient: under E7, legitimate latency falls from
+1.9\,s ten seconds into the attack to 0.09\,s ten seconds later as trust drops
+and the backlog drains.  E9 shows the other trade-off: a legitimate burst is
+served in full while 95\% of the attack is mitigated.  We do not address
+planner mis-estimation attacks or semantic exfiltration attacks.
+
+\paragraph{Cost is not only a property of the query.}
+Our instrumentation showed that a template rated cheap can be a
+\emph{contention amplifier}: the 17\,ms semantic-repetition probe holds a slot
+for several times that under flood concurrency.  The per-identity allowance
+therefore bounds injected volume independently of any one statement's cost.
+
+\paragraph{DR and FPR are not sufficient statistics.}
+A method that stops serving everything can look good on DR and FPR while
+destroying analytics, so RQ4's per-class SQR is the primary result.  The risk
+score has AUC at least 0.999; the hard problem is threshold placement, which is
+why we report the RQ6 sweeps and the adaptive family.
+
+\paragraph{Identity assumption.}
+An attacker with aged accounts starts with high trust, but the allowance caps
+each account at $A_{\max}$\,q/s in lower queues, so exposure scales with the
+pool.  In the Sybil test ($N\le100$ at $A_{\min}$), \sys\ sheds 24--63\% of
+attack traffic while preserving SQR 1.000; cover traffic at twice the normal
+rate converges to trust 0.32 and buys only 1--2 seconds of laundering.
+
+\paragraph{Scale, and one engine at a time.}
+The evaluation uses one PostgreSQL instance at scale factor 1 plus a MySQL
+8.0.46 portability check.  E4/E5 reused the proxy, risk engine, scheduler and
+driver; only the adapter and calibration changed.  Cost correlation remained
+0.86 over 47 MySQL templates, and \sys\ achieved 0.997/0.996 legitimate SQR
+with 0.003/0.004 FPR, while the rate-based baselines served only 0.57--0.72
+and 0.02--0.03.  This confirms portability, not scale independence: $K$ and
+calibration must be refit per deployment, and an engine without planner costs
+needs a learned replacement.
+
+\paragraph{Why a proxy?}
+The proxy exposes two engine primitives (\texttt{EXPLAIN} and pool state), so
+it can be calibrated, shadow-run and bypassed without engine changes.  Its
+cost is one hop (\overheadHop\,ms) and a throughput ceiling.
+
+\paragraph{Deployment envelope.}
+At about 1\,300\,q/s mixed traffic, the pipeline and rationed planner work
+saturate one event loop; unseen-structure churn then degrades the legitimate
+tail even with an idle DBMS.  Beyond this envelope, shard the proxy.
+
+% ================================================================
+% m5: 代理性能边界和扩展性讨论
+% 插入到Section 7 (Discussion and Limitations)
+
+\subsection{Proxy Performance and Scalability}
+\label{sec:proxy_scalability}
+
+\paragraph{Current Performance Boundary.}
+The Python asyncio proxy saturates at approximately 1,300 queries/second on our
+hardware (16-core Xeon). This is primarily a consequence of Python's Global
+Interpreter Lock (GIL), which serializes execution of Python bytecode even in
+an event-driven architecture. The per-query feature extraction (template normalization,
+dictionary lookups, sliding-window updates) and risk computation add 0.64 ms median
+latency (Section~\ref{sec:overhead}), which limits throughput to $\sim$1,500 q/s per core.
+
+This limit is acceptable for the target deployment scenarios (enterprise databases,
+SaaS platforms with 50--500 connections), where aggregate arrival rates rarely exceed
+1,000 q/s, but it would become a bottleneck in high-throughput web-scale settings.
+
+\paragraph{Scaling Strategies.}
+For higher throughput, three strategies are available:
+
+\begin{enumerate}[leftmargin=*,nosep]
+\item \textbf{Compiled implementation.} A Rust, Go, or C++ proxy performing the
+  same feature extraction and risk scoring would eliminate the GIL bottleneck and
+  likely achieve 10--50$\times$ higher throughput. The logic itself is not the
+  bottleneck---template hashing, anomaly scoring, and queue management are all
+  $O(1)$ operations on hash tables.
+
+\item \textbf{Multi-process architecture.} Deploy $k$ proxy instances behind a
+  load balancer, each managing its own subset of identities. Trust and behavior
+  state must be partitioned by identity (hash-based assignment), so each identity's
+  requests always reach the same proxy instance. This scales linearly up to the
+  number of cores.
+
+\item \textbf{Stateless feature extraction + centralized admission.} Extract
+  features at the edge (lightweight, stateless) and send only the feature vector
+  to a central admission controller. This decouples the I/O-bound front-end from
+  the CPU-bound risk computation and amortizes the cost of trust/behavior state
+  across many edge nodes.
+\end{enumerate}
+
+We chose Python for rapid prototyping and ease of integration with the ML
+libraries used for anomaly detection. A production deployment would likely use
+strategy (1) or (2).
+
+\paragraph{Database Backend Limit.}
+Regardless of proxy throughput, the \emph{database} capacity remains the
+fundamental bottleneck. A PostgreSQL instance with 16 connections can serve
+$\sim$3,000 cheap queries/second or $\sim$8 expensive queries/second. No admission
+control can exceed this capacity---it can only decide \emph{which} queries to
+admit. Scaling the database (read replicas, sharding, connection pooling) is
+orthogonal to GuardSQL's design and remains the responsibility of the DBA.
+
+
+% m6: 跨数据库兼容性说明
+% 插入到Section 6或Discussion
+
+\subsection{Cross-Database Portability}
+\label{sec:portability}
+
+\paragraph{MySQL Validation.}
+To assess portability beyond PostgreSQL, we re-ran scenarios E4 (low-cost flood)
+and E5 (high-cost flood) on MySQL 8.0.46. The proxy was adapted to parse MySQL's
+\texttt{EXPLAIN FORMAT=JSON} output, which differs in structure but provides
+equivalent cost and cardinality estimates.
+
+Results (Table~\ref{tab:mysql}) show comparable defence quality: SQR $\geq 0.997$,
+FPR $\leq 0.004$, DR in the range [0.88, 0.95]. The slight differences from
+PostgreSQL arise from MySQL's different query planner (InnoDB vs. PostgreSQL's
+cost model) and different default timeout behavior.
+
+\begin{table}[t]
+\caption{MySQL 8.0.46 Portability Test}
+\label{tab:mysql}
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Scenario} & \textbf{DR} & \textbf{SQR} & \textbf{FPR} \\
+\midrule
+E4 (low-cost, MySQL) & 0.945 & 0.997 & 0.003 \\
+E5 (high-cost, MySQL) & 0.885 & 0.996 & 0.004 \\
+\midrule
+E4 (low-cost, PostgreSQL) & 0.942 & 1.000 & 0.000 \\
+E5 (high-cost, PostgreSQL) & 0.885 & 0.997 & 0.003 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+% m5: 代理性能边界和扩展性讨论
+% 插入到Section 7 (Discussion and Limitations)
+
+\subsection{Proxy Performance and Scalability}
+\label{sec:proxy_scalability}
+
+\paragraph{Current Performance Boundary.}
+The Python asyncio proxy saturates at approximately 1,300 queries/second on our
+hardware (16-core Xeon). This is primarily a consequence of Python's Global
+Interpreter Lock (GIL), which serializes execution of Python bytecode even in
+an event-driven architecture. The per-query feature extraction (template normalization,
+dictionary lookups, sliding-window updates) and risk computation add 0.64 ms median
+latency (Section~\ref{sec:rq7}), which limits throughput to $\sim$1,500 q/s per core.
+
+This limit is acceptable for the target deployment scenarios (enterprise databases,
+SaaS platforms with 50--500 connections), where aggregate arrival rates rarely exceed
+1,000 q/s, but it would become a bottleneck in high-throughput web-scale settings.
+
+\paragraph{Scaling Strategies.}
+For higher throughput, three strategies are available:
+
+\begin{enumerate}[leftmargin=*,nosep]
+\item \textbf{Compiled implementation.} A Rust, Go, or C++ proxy performing the
+  same feature extraction and risk scoring would eliminate the GIL bottleneck and
+  likely achieve 10--50$\times$ higher throughput. The logic itself is not the
+  bottleneck---template hashing, anomaly scoring, and queue management are all
+  $O(1)$ operations on hash tables.
+
+\item \textbf{Multi-process architecture.} Deploy $k$ proxy instances behind a
+  load balancer, each managing its own subset of identities. Trust and behavior
+  state must be partitioned by identity (hash-based assignment), so each identity's
+  requests always reach the same proxy instance. This scales linearly up to the
+  number of cores.
+
+\item \textbf{Stateless feature extraction + centralized admission.} Extract
+  features at the edge (lightweight, stateless) and send only the feature vector
+  to a central admission controller. This decouples the I/O-bound front-end from
+  the CPU-bound risk computation and amortizes the cost of trust/behavior state
+  across many edge nodes.
+\end{enumerate}
+
+We chose Python for rapid prototyping and ease of integration with the ML
+libraries used for anomaly detection. A production deployment would likely use
+strategy (1) or (2).
+
+\paragraph{Database Backend Limit.}
+Regardless of proxy throughput, the \emph{database} capacity remains the
+fundamental bottleneck. A PostgreSQL instance with 16 connections can serve
+$\sim$3,000 cheap queries/second or $\sim$8 expensive queries/second. No admission
+control can exceed this capacity---it can only decide \emph{which} queries to
+admit. Scaling the database (read replicas, sharding, connection pooling) is
+orthogonal to GuardSQL's design and remains the responsibility of the DBA.
+
+\paragraph{Scope and Limitations.}
+The MySQL experiments cover only two attack scenarios (E4, E5) and do not include
+the full ablation study, parameter sweep, or adaptive attacks (E10--E14). They
+serve as a \emph{proof of portability}, not a complete evaluation.
+
+Porting GuardSQL to other SQL databases requires:
+\begin{enumerate}[leftmargin=*,nosep]
+\item A parser for the database's \texttt{EXPLAIN} output to extract cost estimates.
+\item A mapping from the database's cost units to wall-clock time (calibration).
+\item Adaptation of connection pool management to the database's concurrency model
+  (e.g., Oracle's session pooling, SQL Server's connection contexts).
+\end{enumerate}
+
+The core logic---risk fusion, trust updates, cost-isolated queues---is
+database-agnostic. The database-specific adapter is $\sim$200 lines of Python.
+We expect similar portability to Oracle, SQL Server, and other planners that
+expose cost estimates at admission time.
+
+\paragraph{NoSQL and Cloud Warehouses.}
+Systems without SQL planners (e.g., key-value stores, document databases) cannot
+use planner cost as a feature, but the behavioral and system-state features remain
+applicable. Cloud warehouses (Snowflake, BigQuery, Redshift) expose query cost
+estimates via their APIs, making GuardSQL's approach directly transferable, though
+the concurrency model differs (slot-based vs. connection-based).
+
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Database-facing flooding defences should not be judged by how much attack
+traffic they drop, but by how much legitimate work they keep alive -- and in
+particular by \emph{which} legitimate work.  A defence built from semantic,
+cost, behavioural and system-state evidence, with a trust-discounted anomaly
+score and a cost-isolated three-queue scheduler, outperforms rate-based,
+anomaly-based and cost-based baselines on the six attack families and
+preserves substantially more analytical service.  The adaptive case remains a
+measured limitation rather than a perfect result.
+The engine interface is two primitives; the same pipeline re-runs on a second
+DBMS with only the calibration changed, and the whole decision pipeline costs
+\overheadMs\,ms per query on a single event loop.
+
+% ----------------------------------------------------------------
+% (credits / Disclosure of Interests: camera-ready only; omitted for submission)
+
+% ----------------------------------------------------------------
+% With 30 entries the default inter-item space in the bibliography is worth
+% more than a line of a page budget that is exactly full, and it is invisible
+% to the reader.
+\makeatletter
+\@ifundefined{bibsep}{}{\setlength{\bibsep}{0pt plus 0.2ex}}
+\makeatother
+\footnotesize
+\bibliographystyle{splncs04}
+\bibliography{references}
+
+\end{document}

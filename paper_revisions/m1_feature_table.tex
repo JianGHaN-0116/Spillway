@@ -1,0 +1,47 @@
+% m1: 特征定义表
+% 插入到第4-5页，Section 4.1之后
+
+\begin{table}[t]
+\caption{Feature Definitions and Normalization}
+\label{tab:features}
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Feature} & \textbf{Range} & \textbf{Normalization} & \textbf{Unit} \\
+\midrule
+\multicolumn{4}{l}{\textit{SQL Semantic Features $F_s$}} \\
+Template ID & categorical & one-hot/embedding & - \\
+\# Relations & $[0, \infty)$ & $\log(1+x)$ & count \\
+\# Joins & $[0, \infty)$ & $\log(1+x)$ & count \\
+Has Aggregation & $\{0,1\}$ & binary & - \\
+Has Subquery & $\{0,1\}$ & binary & - \\
+Has Range Pred. & $\{0,1\}$ & binary & - \\
+Access Sensitive & $\{0,1\}$ & binary & - \\
+\midrule
+\multicolumn{4}{l}{\textit{Query Cost Features $F_c$}} \\
+Planner Total Cost & $[0, \infty)$ & $\log(1+x)$ & cost units \\
+Planner Startup Cost & $[0, \infty)$ & $\log(1+x)$ & cost units \\
+Est. Rows & $[0, \infty)$ & $\log(1+x)$ & rows \\
+Est. Width & $[0, \infty)$ & linear & bytes \\
+Mem. Footprint & $[0, \infty)$ & $\log(1+x)$ & MB \\
+\midrule
+\multicolumn{4}{l}{\textit{Behavioral Features $F_b$}} \\
+Query Rate & $[0, \infty)$ & linear & q/s \\
+Cost Rate & $[0, \infty)$ & $\log(1+x)$ & cost/s \\
+Novelty Ratio & $[0, 1]$ & linear & fraction \\
+Template Diversity & $[0, \infty)$ & $\log(1+x)$ & count \\
+\midrule
+\multicolumn{4}{l}{\textit{System State Features $F_S$}} \\
+Active Conns & $[0, max\_conn]$ & $x / max\_conn$ & connections \\
+Queue Lengths & $[0, \infty)$ & $\log(1+x)$ & queries \\
+CPU Load & $[0, \infty)$ & linear & load avg \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% 补充说明文字，插入表格后
+The normalization is applied before feeding to the risk model.
+Log-transform handles heavy-tailed distributions (cost, rate);
+linear scaling preserves ratio information where appropriate.
+Cost units are PostgreSQL internal units; a query with total cost
+$c=10^5$ typically runs 0.1--1 s on our instance.
