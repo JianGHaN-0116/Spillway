@@ -18,14 +18,12 @@ Spillway is a trust- and cost-aware database admission-control prototype for the
 
 The original working tree uses these directory links so existing scripts keep working:
 
-- `data` → `../数据集/data`
+- `data` → `../数据集/data` data is available in [release](https://github.com/JianGHaN-0116/Spillway/releases/download/raw-data-v1/raw-data.zip)
 - `results` → `../数据集/results`
 - `models` → `../数据集/models`
 - `logs` → `../数据集/logs`
 
 Git ignores these links and all dataset contents. On Linux/macOS, create equivalent symbolic links to your data location. Alternatively, set `DASFAA_ROOT` to the directory containing your data/results layout; note that some standalone analysis scripts use paths relative to this repository.
-
-data is available in [release](https://github.com/JianGHaN-0116/Spillway/releases/download/raw-data-v1/raw-data.zip)
 
 ## Setup
 
